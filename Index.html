@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>TITAN AI</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--bg:#fff;--panel:#f4f6f9;--line:#dde2ea;--tx:#141a24;--mut:#596579;--up:#087f5b;--dn:#c92a3a;--blue:#1558d6}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;padding:env(safe-area-inset-top) 0 calc(64px + env(safe-area-inset-bottom))}
+header{display:flex;justify-content:space-between;padding:12px;border-bottom:1px solid var(--line)}
+main{max-width:1100px;margin:auto;padding:10px}
+section{display:none}section.on{display:block}
+h2{font-size:15px;margin:14px 0 6px}
+.row{display:flex;gap:6px;overflow-x:auto;padding:4px 0}
+button,select,input{background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font:inherit}
+button{white-space:nowrap}button.on{border-color:var(--blue);color:var(--blue)}
+.q{display:flex;justify-content:space-between;width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;padding:12px 2px}
+.up{color:var(--up)}.dn{color:var(--dn)}.mut{color:var(--mut)}.bl{color:var(--blue)}
+.box{background:var(--panel);border-radius:8px;padding:12px;margin:8px 0}
+.bar{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--blue)}
+table{width:100%;border-collapse:collapse}td{padding:6px 2px;border-bottom:1px solid var(--line)}td+td{text-align:right}
+label{display:flex;justify-content:space-between;align-items:center;margin:6px 0}input{width:52%}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--panel);padding:8px 8px calc(8px + env(safe-area-inset-bottom));gap:6px;z-index:9}
+nav button{flex:1;padding:8px 2px;font-size:12px}a.q{color:var(--tx);text-decoration:none;display:block}
+#main{height:46vh}#osc{height:22vh}
+</style></head><body>
+<header><b>TITAN AI</b><span id="status" class="mut">Connecting…</span></header>
+<main>
+<section id="home" class="on">
+<h2>Gold</h2><div id="gold" class="mut">Loading…</div>
+<label>Access code<input id="code" type="password" autocomplete="off"></label>
+<h2>Crypto</h2><input id="find" placeholder="Search coin, e.g. SOL" style="width:100%"><p id="qnote" class="mut">Loading…</p><div id="quotes"></div>
+<h2>News and portfolio</h2><div class="box mut">Headlines are in the News tab. No broker portfolio is connected yet.</div>
+</section>
+<section id="chart">
+<div class="row"><select id="sym"></select><div class="row" id="tfs"></div></div>
+<div class="row" id="inds"></div>
+<div class="row" style="align-items:center">Support<input type="color" id="sc" value="#087f5b" style="width:48px;height:36px;padding:2px">Resistance<input type="color" id="rc" value="#c92a3a" style="width:48px;height:36px;padding:2px"><select id="sw" aria-label="Line thickness"><option value="1">Thin</option><option value="2" selected>Medium</option><option value="3">Thick</option><option value="4">Extra thick</option></select></div>
+<div id="info" class="mut"></div>
+<div id="tip"></div>
+<div id="clock" class="bl"></div>
+<div id="main"></div>
+<div class="mut">RSI (purple), then MACD below</div><div id="osc"></div><div id="macd" style="height:18vh"></div>
+<p class="mut">Charts by <a class="bl" href="https://www.tradingview.com/">TradingView</a></p>
+</section>
+<section id="signal"><div id="sig"></div></section>
+<section id="outlook"><h2>Rest of today</h2><select id="osym"></select><div id="out"></div></section>
+<section id="news"><h2>Market news trends</h2><div class="box" id="nsum">Loading…</div><div id="nlist"></div></section>
+<section id="risk">
+<h2>Paper risk calculator</h2>
+<label>Capital<input id="cap" type="number" value="10000"></label>
+<label>Risk %<input id="rp" type="number" value="1"></label>
+<label>Entry<input id="en" type="number"></label>
+<label>Stop-loss<input id="sl" type="number"></label>
+<label>Target<input id="tg" type="number"></label>
+<label>Leverage<input id="lv" type="number" value="1"></label>
+<div class="box" id="res">Enter entry, stop-loss and target.</div>
+</section>
+</main>
+<nav id="nav"></nav>
+<script>
+// Optional: your Worker URL, e.g. "https://titan.yourname.workers.dev". Empty = Binance public data direct.
+const WORKER_URL="";
+const $=id=>document.getElementById(id);
+const SYMS={BTCUSDT:'live',XAUUSD:'live'};
+const TFS={'1m':60,'5m':300,'15m':900,'30m':1800,'1h':3600,'4h':14400,'1d':86400,'1w':604800};
+let sym='BTCUSDT',tf='15m',data=[],ok=false,seq=0,lines=[],lastOk=null;
+const active=new Set(['EMA20','EMA200','Volume','S/R']);
+
+const goldCache={};
+function load(s,t){return s==='XAUUSD'?gold(t):crypto(s,t)}
+async function crypto(s,t){
+  const r=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${s}&interval=${t}&limit=500`,{signal:AbortSignal.timeout(8000)});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  return check((await r.json()).map(k=>({time:k[0]/1000,open:+k[1],high:+k[2],low:+k[3],close:+k[4],volume:+k[5]})));
+}
+// Gold comes through your Worker and is cached 3 minutes to save Twelve Data credits
+function gold(t){
+  const c=goldCache[t];if(c&&Date.now()-c.at<180000)return c.p;
+  const p=(async()=>{
+    const code=$('code').value;
+    if(!WORKER_URL||!code)throw Error('Gold needs your Worker address and access code');
+    const r=await fetch(`${WORKER_URL}/gold?interval=${t}`,{headers:{'X-Access-Code':code},signal:AbortSignal.timeout(10000)});
+    const j=await r.json();if(!r.ok)throw Error(j.error||'HTTP '+r.status);
+    return check(j.candles);
+  })();
+  goldCache[t]={at:Date.now(),p};p.catch(()=>delete goldCache[t]);return p;
+}
+function check(d){if(!d.length||d.some(x=>Object.values(x).some(v=>!Number.isFinite(v))))throw Error('Bad data');return d}
+
+// Indicators: arrays aligned to candles, null during warm-up
+const sma=(a,n)=>a.map((_,i)=>i<n-1?null:a.slice(i-n+1,i+1).reduce((x,y)=>x+y)/n);
+function ema(a,n,k=2/(n+1)){let e=null,s=[];return a.map(v=>{if(v==null)return null;if(e==null){s.push(v);if(s.length===n)e=s.reduce((x,y)=>x+y)/n}else e+=k*(v-e);return e})}
+function rsi(c,n=14){const g=c.slice(1).map((v,i)=>Math.max(v-c[i],0)),l=c.slice(1).map((v,i)=>Math.max(c[i]-v,0));const G=ema(g,n,1/n),L=ema(l,n,1/n);return[null,...G.map((x,i)=>x==null?null:x+L[i]?100*x/(x+L[i]):50)]}
+function calc(d){
+  const c=d.map(x=>x.close),o={};
+  for(const n of[9,20,50,100,200])o['EMA'+n]=ema(c,n);
+  o.SMA20=sma(c,20);o.RSI=rsi(c);
+  const f=ema(c,12),s=ema(c,26);o.MACD=c.map((_,i)=>s[i]==null?null:f[i]-s[i]);
+  o.SIG=ema(o.MACD,9);o.HIST=o.MACD.map((v,i)=>o.SIG[i]==null?null:v-o.SIG[i]);
+  const sd=c.map((_,i)=>i<19?null:Math.sqrt(c.slice(i-19,i+1).reduce((a,v)=>a+(v-o.SMA20[i])**2,0)/20));
+  o.BBU=sd.map((v,i)=>v==null?null:o.SMA20[i]+2*v);o.BBL=sd.map((v,i)=>v==null?null:o.SMA20[i]-2*v);
+  let day,pv=0,vv=0; // VWAP resets each UTC day
+  o.VWAP=d.map(x=>{const k=Math.floor(x.time/86400);if(k!==day){day=k;pv=vv=0}pv+=(x.high+x.low+x.close)/3*x.volume;vv+=x.volume;return vv?pv/vv:null});
+  o.ATR=ema(d.map((x,i)=>i?Math.max(x.high-x.low,Math.abs(x.high-c[i-1]),Math.abs(x.low-c[i-1])):x.high-x.low),14,1/14);
+  return o;
+}
+function levels(d){
+  const r=d.slice(-150),p=r.at(-1).close,sup=[],res=[];
+  for(let i=5;i<r.length-5;i++){const w=r.slice(i-5,i+6);
+    if(r[i].low===Math.min(...w.map(x=>x.low))&&r[i].low<p)sup.push(r[i].low);
+    if(r[i].high===Math.max(...w.map(x=>x.high))&&r[i].high>p)res.push(r[i].high);}
+  const ss=[...new Set(sup)].sort((a,b)=>b-a).slice(0,2),rr=[...new Set(res)].sort((a,b)=>a-b).slice(0,2);
+  return{s:ss[0]??null,r:rr[0]??null,ss,rr};
+}
+
+// Charts
+const LC=LightweightCharts;
+const mk=id=>LC.createChart($(id),{autoSize:true,layout:{background:{color:'#fff'},textColor:'#596579'},grid:{vertLines:{color:'#eef1f5'},horzLines:{color:'#eef1f5'}},timeScale:{timeVisible:true},rightPriceScale:{minimumWidth:72}});
+const C=mk('main'),O=mk('osc'),M=mk('macd'),charts=[C,O,M];
+const candles=C.addCandlestickSeries({upColor:'#22c58b',downColor:'#f0525f',borderVisible:false,wickUpColor:'#22c58b',wickDownColor:'#f0525f'});
+const vol=C.addHistogramSeries({priceScaleId:'v',priceFormat:{type:'volume'},lastValueVisible:false,priceLineVisible:false});
+C.priceScale('v').applyOptions({scaleMargins:{top:.82,bottom:0}});
+const line=(ch,color)=>ch.addLineSeries({color,lineWidth:1,priceLineVisible:false,lastValueVisible:false});
+const over={};
+Object.entries({EMA9:'#b7860b',EMA20:'#4c8dff',EMA50:'#ff914d',EMA100:'#c77dff',EMA200:'#111',SMA20:'#4dd0e1',VWAP:'#ff66c4',BBU:'#667',BBL:'#667'}).forEach(([k,v])=>over[k]=line(C,v));
+const rs=line(O,'#c77dff'),mh=M.addHistogramSeries(),ml=line(M,'#4c8dff'),ms=line(M,'#ff914d');
+let syncing=false;
+charts.forEach(a=>a.timeScale().subscribeVisibleLogicalRangeChange(r=>{if(syncing||!r)return;syncing=true;charts.forEach(b=>b!==a&&b.timeScale().setVisibleLogicalRange(r));syncing=false}));
+const pts=a=>data.map((x,i)=>a[i]==null?{time:x.time}:{time:x.time,value:a[i]});
+
+function draw(){
+  lines.forEach(l=>candles.removePriceLine(l));lines=[];
+  if(!data.length){[candles,vol,rs,mh,ml,ms,...Object.values(over)].forEach(s=>s.setData([]));$('info').textContent='No data. Check your connection; retrying.';return}
+  const I=calc(data);
+  const last=data.at(-1).close,prec=last>=100?2:last>=1?4:8;
+  [candles,...Object.values(over)].forEach(x=>x.applyOptions({priceFormat:{type:'price',precision:prec,minMove:10**-prec}}));
+  candles.setData(data);
+  vol.setData(active.has('Volume')?data.map(x=>({time:x.time,value:x.volume,color:x.close>=x.open?'#22c58b55':'#f0525f55'})):[]);
+  for(const k in over)over[k].setData(active.has(k.startsWith('BB')?'Bollinger':k)?pts(I[k]):[]);
+  rs.setData(pts(I.RSI));ml.setData(pts(I.MACD));ms.setData(pts(I.SIG));
+  mh.setData(pts(I.HIST).map(p=>({...p,color:p.value>=0?'#22c58b':'#f0525f'})));
+  tip(data.at(-1));clock();
+  const add=(price,title,color,w=1)=>price!=null&&lines.push(candles.createPriceLine({price,title,color,lineStyle:2,lineWidth:w}));
+  if(active.has('S/R')){const L=levels(data);L.ss.forEach((v,i)=>add(v,'S'+(i+1),$('sc').value,+$('sw').value));L.rr.forEach((v,i)=>add(v,'R'+(i+1),$('rc').value,+$('sw').value))}
+  if(active.has('Fib')){const w=data.slice(-100),h=Math.max(...w.map(x=>x.high)),l=Math.min(...w.map(x=>x.low));[.236,.382,.5,.618,.786].forEach(f=>add(h-(h-l)*f,'Fib '+f,'#8b96a8'))}
+  $('info').textContent=`${SYMS[sym]==='demo'?'DEMO DATA. ':''}${sym} ${tf}: close ${fmt(data.at(-1).close)}, ATR ${fmt(I.ATR.at(-1))}`;
+}
+// Candle times in the phone's local zone; daily and weekly show the UTC date
+const when=t=>new Date(t*1000).toLocaleString([],TFS[tf]<86400?{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}:{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
+const tick=(t,type)=>new Date(t*1000).toLocaleString([],TFS[tf]>=86400?{day:'numeric',month:'short',timeZone:'UTC'}:type<3?{day:'numeric',month:'short'}:{hour:'2-digit',minute:'2-digit'});
+charts.forEach(c=>c.applyOptions({localization:{timeFormatter:when},timeScale:{tickMarkFormatter:tick}}));
+function tip(x){$('tip').textContent=x?`${when(x.time)}  O ${fmt(x.open)}  H ${fmt(x.high)}  L ${fmt(x.low)}  C ${fmt(x.close)}`:''}
+C.subscribeCrosshairMove(p=>tip(data.find(x=>x.time===p.time)||data.at(-1)));
+function clock(){
+  const x=data.at(-1);if(!x){$('clock').textContent='';return}
+  const left=Math.floor(x.time+TFS[tf]-Date.now()/1000);
+  const h=Math.floor(left/3600),m=Math.floor(left%3600/60),s=left%60;
+  $('clock').textContent=left>0?`Candle closes in ${h?h+'h ':''}${m}m ${s}s`:'Waiting for the next candle';
+}
+setInterval(clock,1000);
+const fmt=v=>v==null?'n/a':v.toLocaleString('en-US',Math.abs(v)<1?{maximumSignificantDigits:5}:{maximumFractionDigits:Math.abs(v)<100?4:2});
+const clamp=v=>Math.max(-1,Math.min(1,v));
+
+function signal(){
+  if(data.length<202){$('sig').innerHTML='<div class="box"><h2>WAIT</h2>Not enough data.</div>';return}
+  const d=data.slice(0,-1),I=calc(d),i=d.length-1,x=d[i],p=x.close,L=levels(d);
+  const prev=d.slice(-21,-1),hi=Math.max(...prev.map(k=>k.high)),lo=Math.min(...prev.map(k=>k.low));
+  const vr=x.volume/(prev.reduce((a,k)=>a+k.volume,0)/20);
+  const rows=[
+    ['Trend',25,(Math.sign(p-I.EMA20[i])+Math.sign(I.EMA20[i]-I.EMA50[i])+Math.sign(I.EMA50[i]-I.EMA200[i]))/3,'Price vs EMA20, EMA20 vs 50, EMA50 vs 200'],
+    ['RSI',15,clamp((I.RSI[i]-50)/20),'RSI '+fmt(I.RSI[i])+'; (RSI−50)/20'],
+    ['MACD',15,(Math.sign(I.MACD[i])+Math.sign(I.HIST[i]))/2,'Sign of MACD line and histogram'],
+    ['VWAP',15,TFS[tf]<86400?(I.VWAP[i]==null?null:Math.sign(p-I.VWAP[i])):null,'Price above or below daily VWAP'],
+    ['Volume',10,Number.isFinite(vr)?(vr>1?Math.sign(x.close-x.open):0):null,Number.isFinite(vr)?fmt(vr)+'× 20-bar average':'No volume data for this market'],
+    ['Price action',10,clamp((p-(hi+lo)/2)/((hi-lo)/2||1)),'Position in prior 20-bar range'],
+    ['Sentiment',10,null,'No source connected']];
+  const used=rows.filter(r=>r[2]!=null),W=used.reduce((a,r)=>a+r[1],0);
+  const bull=Math.round(50+50*used.reduce((a,r)=>a+r[1]*r[2],0)/W),bear=100-bull;
+  const dir=bull>=55?'Bullish':bull<=45?'Bearish':'Neutral';
+  const age=Date.now()/1000-data.at(-1).time,stale=!ok||age>TFS[tf]+(sym==='XAUUSD'?270:90);
+  const isDemo=SYMS[sym]==='demo',side=bull>=65?1:bull<=35?-1:0,a=I.ATR[i];
+  const go=!isDemo&&!stale&&side!==0;
+  const action=go?(side>0?'BUY setup (paper)':'SELL setup (paper)'):'WAIT';
+  const avoid=[];
+  if(isDemo)avoid.push('This is demo data');if(stale)avoid.push('Data is stale or disconnected');
+  if(!side)avoid.push('Score is not decisive (needs 65+ either way)');
+  if(vr<1)avoid.push('Volume is below average');
+  if(I.RSI[i]>70)avoid.push('RSI is overbought');if(I.RSI[i]<30)avoid.push('RSI is oversold');
+  avoid.push('News and sentiment are not checked');
+  const t=(k,v)=>`<tr><td>${k}</td><td>${v}</td></tr>`;
+  $('sig').innerHTML=`<div class="box"><h2 class="${go?(side>0?'up':'dn'):'bl'}">${action}</h2>
+  <div>${sym} ${tf}${isDemo?' (DEMO)':''}. Last closed candle opened ${new Date(x.time*1000).toLocaleString()}</div>
+  <p>Direction: ${dir}. <span class="up">Bull ${bull}</span> / <span class="dn">Bear ${bear}</span></p>
+  <div class="bar"><i style="width:${bull}%;background:var(--up)"></i><i style="width:${bear}%;background:var(--dn)"></i></div></div>
+  <table>${t('Trend strength',Math.round(Math.abs(rows[0][2])*100)+'/100')}${t('Momentum (RSI)',fmt(I.RSI[i]))}${t('Volatility (ATR)',fmt(a/p*100)+'%')}${t('Volume',!Number.isFinite(vr)?'Not available':vr>1?'Above average':'Not confirming')}
+  ${t('Support',fmt(L.s))}${t('Resistance',fmt(L.r))}
+  ${go?t('Entry zone',fmt(p-.25*a)+' to '+fmt(p+.25*a))+t('Stop-loss',fmt(p-side*1.5*a))+t('Target',fmt(p+side*3*a))+t('Risk/reward','1 : 2 from mid-entry'):t('Entry, stop, target, R/R','None while WAIT')}</table>
+  <h2>How the score is built</h2><table>${rows.map(r=>`<tr><td>${r[0]} (${r[1]}%)<br><span class="mut">${r[3]}</span></td><td>${r[2]==null?'Excluded':Math.round(50+50*r[2])}</td></tr>`).join('')}</table>
+  <p class="mut">Score = weighted average of available rows (${W}% of weights). It is not a win probability or financial advice.</p>
+  <h2>Reasons to avoid the trade</h2><ul>${avoid.map(v=>'<li>'+v+'</li>').join('')}</ul>`;
+}
+
+function risk(){
+  const [cap,rp,e,s,t,lv]=['cap','rp','en','sl','tg','lv'].map(i=>+$(i).value);
+  if(!(cap>0&&rp>0&&rp<=100&&e>0&&s>0&&t>0&&lv>=1)){$('res').textContent='Fill every field with positive values (leverage 1 or more).';return}
+  const long=s<e;
+  if(s===e||(long?t<=e:t>=e)){$('res').textContent='Stop and target must be on opposite sides of entry.';return}
+  const u=Math.abs(e-s),q=Math.min(cap*rp/100/u,cap*lv/e),liq=long?e*(1-1/lv):e*(1+1/lv);
+  $('res').innerHTML=`${long?'Long':'Short'}<br>Position size: ${q.toFixed(6)} units (round down to lot size)<br>Position value: ${fmt(q*e)}<br>Loss at stop: ${fmt(q*u)}<br>Profit at target: ${fmt(q*Math.abs(t-e))}<br>Risk/reward: 1 : ${fmt(Math.abs(t-e)/u)}<br>${lv>1?`Rough liquidation: ${fmt(liq)}. Ignores fees and maintenance margin, so real liquidation comes sooner.${(long?s<=liq:s>=liq)?' <b class="dn">Your stop is beyond liquidation.</b>':''}`:'No leverage used.'}<br><span class="mut">Excludes fees and slippage. No orders are sent.</span>`;
+}
+['cap','rp','en','sl','tg','lv'].forEach(i=>$(i).oninput=risk);
+
+async function refresh(reset){
+  const id=++seq,s=sym,t=tf;
+  if(reset){data=[];ok=false;draw();signal();$('status').textContent='Loading…'}
+  try{const d=await load(s,t);if(id!==seq)return;const fresh=!data.length;data=d;ok=true;lastOk=new Date();draw();
+    if(fresh)C.timeScale().setVisibleLogicalRange({from:d.length-90,to:d.length+3});
+    $('status').textContent=s==='XAUUSD'?'Twelve Data, up to 3 min old':'Binance, updated '+lastOk.toLocaleTimeString();
+  }catch(e){if(id!==seq)return;ok=false;$('status').textContent=data.length?'Stale: update failed':'Disconnected';if(!data.length){draw();$('info').textContent=e.message}}
+  signal();
+}
+let tickers=[];
+async function quotes(){
+  try{
+    const r=await fetch('https://data-api.binance.vision/api/v3/ticker/24hr?type=MINI',{signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error();
+    tickers=(await r.json()).filter(t=>/^[A-Z0-9]+USDT$/.test(t.symbol)&&Date.now()-t.closeTime<3600000&&+t.openPrice>0).sort((a,b)=>b.quoteVolume-a.quoteVolume);
+    const added=tickers.filter(t=>!SYMS[t.symbol]);
+    if(added.length){added.forEach(t=>SYMS[t.symbol]='live');fill()}
+    $('qnote').textContent=`${tickers.length} USDT coins on Binance, busiest first. 24h change. Search to see more than 40.`;
+  }catch{tickers=[];$('qnote').textContent='Coin list unavailable. Retrying.'}
+  list();
+  try{const d=await gold('1d'),a=d.at(-1),ch=(a.close/d.at(-2).close-1)*100;$('gold').innerHTML=row('XAUUSD',a.close,ch)}
+  catch(e){$('gold').textContent='Gold unavailable: '+e.message}
+  wire($('gold'));
+}
+const row=(s,p,ch)=>`<button class="q" data-s="${s}"><span>${s}</span><span class="${ch>=0?'up':'dn'}">${fmt(p)} (${ch.toFixed(2)}%)</span></button>`;
+function wire(el){el.querySelectorAll('button').forEach(b=>b.onclick=()=>{sym=$('sym').value=b.dataset.s;show('chart');refresh(true)})}
+function list(){
+  const q=$('find').value.trim().toUpperCase();
+  $('quotes').innerHTML=tickers.filter(t=>t.symbol.includes(q)).slice(0,40).map(t=>row(t.symbol,+t.lastPrice,(t.lastPrice/t.openPrice-1)*100)).join('');
+  wire($('quotes'));
+}
+function fill(){for(const id of['sym','osym']){const el=$(id),v=el.value;el.innerHTML=Object.keys(SYMS).map(x=>`<option>${x}</option>`).join('');el.value=v||'BTCUSDT'}}
+function show(id){document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===id));[...$('nav').children].forEach(b=>b.classList.toggle('on',b.dataset.id===id))}
+function buttons(el,names,isOn,click){names.forEach(n=>{const b=document.createElement('button');b.textContent=n;b.dataset.id=n.toLowerCase();b.classList.toggle('on',isOn(n));b.onclick=()=>click(n,b);$(el).append(b)})}
+buttons('nav',['Home','Chart','Signal','Outlook','News','Risk'],n=>n==='Home',n=>show(n.toLowerCase()));
+buttons('tfs',Object.keys(TFS),n=>n===tf,(n,b)=>{tf=n;[...$('tfs').children].forEach(x=>x.classList.toggle('on',x===b));refresh(true)});
+buttons('inds',['EMA9','EMA20','EMA50','EMA100','EMA200','SMA20','VWAP','Bollinger','Volume','S/R','Fib'],n=>active.has(n),(n,b)=>{active.has(n)?active.delete(n):active.add(n);b.classList.toggle('on');draw()});
+fill();
+$('find').oninput=list;
+try{$('code').value=localStorage.getItem('titan-code')||''}catch{}
+$('code').onchange=()=>{try{localStorage.setItem('titan-code',$('code').value)}catch{}quotes();refresh(true)};
+$('sym').onchange=e=>{sym=e.target.value;refresh(true)};
+// End-of-day outlook: current lean plus a typical range from recent 15m volatility
+const ZONES={XAUUSD:['America/New_York',0,1020]};
+function minutesLeft(s){
+  if(!ZONES[s])return 1440-Math.floor(Date.now()/60000)%1440; // crypto day ends 00:00 UTC
+  const [tz,open,close]=ZONES[s],p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(x=>[x.type,x.value]));
+  if(p.weekday==='Sat'||p.weekday==='Sun')return 0;
+  return Math.max(0,close-Math.max(open,p.hour*60+ +p.minute));
+}
+async function outlook(){
+  const s=$('osym').value,out=$('out');out.textContent='Loading…';
+  try{
+    const d=await load(s,'15m');if(s!==$('osym').value)return;
+    const min=minutesLeft(s),demoS=SYMS[s]==='demo';
+    if(!min){out.innerHTML='<div class="box">Market closed for today. No end-of-day range.</div>';return}
+    if(!demoS&&Date.now()/1000-d.at(-1).time>(s==='XAUUSD'?1200:990))throw Error('stale');
+    const c=d.slice(0,-1).map(x=>x.close),p=d.at(-1).close,I=calc(d.slice(0,-1)),i=c.length-1;
+    const ret=c.slice(-97).map((v,j,a)=>j?Math.log(v/a[j-1]):null).slice(1);
+    const move=p*Math.sqrt(ret.reduce((a,v)=>a+v*v,0)/ret.length*min/15);
+    const n=(c[i]>I.EMA20[i])+(I.EMA20[i]>I.EMA50[i])+(I.HIST[i]>0)+(I.RSI[i]>50);
+    const lean=n>=3?['Leaning up','up']:n<=1?['Leaning down','dn']:['Sideways or unclear','bl'];
+    out.innerHTML=`<div class="box"><h2 class="${lean[1]}">${lean[0]}</h2>${demoS?'<b>DEMO DATA, not a market outlook.</b><br>':''}${n} of 4 checks point up (15m price, EMAs, MACD, RSI)</div>
+    <table><tr><td>Last price</td><td>${fmt(p)}</td></tr><tr><td>Typical range to day end</td><td>${fmt(p-move)} to ${fmt(p+move)}</td></tr><tr><td>Time left</td><td>${Math.floor(min/60)}h ${min%60}m</td></tr></table>
+    <p class="mut">Nobody can know where the market will close. The range is about one standard deviation of recent movement; price can finish outside it, especially on news. Exchange holidays are not checked.</p>`;
+  }catch{out.innerHTML='<div class="box">WAIT. Fresh data is unavailable.</div>'}
+}
+// Headline trends via the Worker. Text is inserted with textContent only.
+const UP=/\b(surges?|rall(y|ies)|gains?|jumps?|soars?|rises?|record high|beats?|upgrades?)\b/i,DOWN=/\b(falls?|drops?|plunges?|slumps?|crash(es)?|sinks?|loses?|loss(es)?|downgrades?|misses|fears?)\b/i;
+async function news(){
+  const list=$('nlist'),sum=$('nsum');
+  if(!WORKER_URL){sum.textContent='News needs your Cloudflare Worker. Deploy worker.js, then paste its address into WORKER_URL.';return}
+  try{
+    const r=await fetch(WORKER_URL+'/news',{signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error();
+    const j=await r.json();let up=0,down=0;list.textContent='';
+    j.items.forEach(n=>{
+      const t=UP.test(n.title)-DOWN.test(n.title);up+=t>0;down+=t<0;
+      const a=document.createElement('a'),m=document.createElement('small');
+      a.className='q';a.textContent=n.title;a.target='_blank';a.rel='noopener';if(/^https:\/\//.test(n.link))a.href=n.link;
+      m.className=t>0?'up':t<0?'dn':'mut';m.textContent=`${n.source} ${n.date?new Date(n.date).toLocaleString():''} ${t>0?'▲ positive words':t<0?'▼ negative words':''}`;
+      list.append(a,m);
+    });
+    sum.textContent=`${j.items.length} headlines: ${up} positive, ${down} negative (simple word count, not analysis).${j.failed.length?' Unavailable: '+j.failed.join(', '):''}`;
+  }catch{sum.textContent='Could not load news. Any headlines below may be old.'}
+}
+$('osym').onchange=outlook;
+outlook();news();setInterval(outlook,60000);setInterval(news,300000);
+// Line style is remembered on this phone
+for(const id of['sc','rc','sw']){try{const v=localStorage.getItem('titan-'+id);if(v)$(id).value=v}catch{}
+  $(id).oninput=$(id).onchange=()=>{try{localStorage.setItem('titan-'+id,$(id).value)}catch{}draw()};}
+refresh(true);quotes();
+setInterval(()=>refresh(false),15000);setInterval(quotes,60000);
+</script></body></html>
